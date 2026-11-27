@@ -50,6 +50,11 @@ local OPTION_DEFS = {
         label = "Auto-scan reagent prices at AH",
         tip = "Automatically refresh cached AH prices for your crafting reagents when opening the Auction House.",
     },
+    {
+        key = "autoConfirmEnchant",
+        label = "Auto-confirm replacing enchants",
+        tip = "Automatically accept the Replace Enchant popup on your own items (great for leveling Enchanting).",
+    },
 }
 
 local function ApplyBackdrop(frame)
@@ -81,7 +86,7 @@ function Opt.CreateFrame()
     if configFrame then return configFrame end
 
     configFrame = CreateFrame("Frame", "MyCraftingOptionsFrame", UIParent, "BackdropTemplate")
-    configFrame:SetSize(350, 370)
+    configFrame:SetSize(350, 400)
     configFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     configFrame:SetFrameStrata("DIALOG")
     configFrame:SetMovable(true)

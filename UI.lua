@@ -135,7 +135,7 @@ function UI.UpdateReagentSlotPrices(parent, recipe)
 
         slot.MyCraftingPriceText:ClearAllPoints()
         local numLines = (label and label.GetNumLines and label:GetNumLines()) or 1
-        local yOff = (numLines > 1) and -3 or 2
+        local yOff = (numLines > 1) and -5 or 2
         if slot.Button then
             slot.MyCraftingPriceText:SetPoint("BOTTOMLEFT", slot.Button, "BOTTOMRIGHT", 8, yOff)
         elseif label then
@@ -182,7 +182,7 @@ function UI.CreateOrUpdateProfitDisplay(parent, recipe)
     local schematicFrame = cp and (cp.SchematicForm or cp.Schematic)
     if not profitBox then
         profitBox = CreateFrame("Frame", "MyCraftingProfitBox", schematicFrame or parent)
-        profitBox:SetSize(280, 40)
+        profitBox:SetSize(280, 54)
         profitBox:EnableMouse(true)
 
         local costLine = profitBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -199,6 +199,11 @@ function UI.CreateOrUpdateProfitDisplay(parent, recipe)
         ahLine:SetPoint("TOPLEFT", profitLine, "BOTTOMLEFT", 0, -2)
         ahLine:SetJustifyH("LEFT")
         profitBox.ahLine = ahLine
+
+        local timeLine = profitBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        timeLine:SetPoint("TOPLEFT", ahLine, "BOTTOMLEFT", 0, -2)
+        timeLine:SetJustifyH("LEFT")
+        profitBox.timeLine = timeLine
 
         profitBox:SetScript("OnEnter", function(self)
             local data = self.profitData
@@ -285,6 +290,23 @@ function UI.CreateOrUpdateProfitDisplay(parent, recipe)
         profitBox.ahLine:SetText("|cff66ccffAH:|r |cff808080Not scanned|r")
     end
 
+    local perSec = C.GetRecipeCastTime and C.GetRecipeCastTime(recipe.id)
+    if perSec and perSec > 0 then
+        local craftable = recipe.craftable or 0
+        if craftable > 1 then
+            profitBox.timeLine:SetText(string.format(
+                "|cffaaaaaaTime:|r %s each  |  All [%d]: |cffffffff%s|r",
+                C.FormatDuration(perSec),
+                craftable,
+                C.FormatDuration(perSec * craftable)
+            ))
+        else
+            profitBox.timeLine:SetText(string.format("|cffaaaaaaTime:|r %s per craft", C.FormatDuration(perSec)))
+        end
+    else
+        profitBox.timeLine:SetText("|cffaaaaaaTime:|r |cff808080Craft 1x to measure|r")
+    end
+
     profitBox:Show()
     UI.UpdateReagentSlotPrices(parent, recipe)
     if _G.C_Timer and _G.C_Timer.After then
@@ -365,12 +387,18 @@ function UI.CreateOrUpdateSkillBar(parent)
         segGray:SetColorTexture(0.45, 0.45, 0.45, 0.9)
         skillBar.segGray = segGray
 
-        -- Numbers overlaid on the bar with dark shadow for crisp readability
-        local barText = skillBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        barText:SetPoint("CENTER", bg, "CENTER", 0, 0)
-        barText:SetShadowOffset(1, -1)
-        barText:SetShadowColor(0, 0, 0, 1)
-        skillBar.barText = barText
+        -- Individual threshold labels centered on each color segment
+        local function CreateSegLabel(seg)
+            local lbl = skillBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            lbl:SetPoint("CENTER", seg, "CENTER", 0, 0)
+            lbl:SetShadowOffset(1, -1)
+            lbl:SetShadowColor(0, 0, 0, 1)
+            return lbl
+        end
+        skillBar.labelOrange = CreateSegLabel(segOrange)
+        skillBar.labelYellow = CreateSegLabel(segYellow)
+        skillBar.labelGreen  = CreateSegLabel(segGreen)
+        skillBar.labelGray   = CreateSegLabel(segGray)
 
         -- Status Line below the bar (e.g. "Orange (100%) - Turns Gray at 185")
         local statusText = skillBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -402,14 +430,16 @@ function UI.CreateOrUpdateSkillBar(parent)
         skillBar:SetScript("OnLeave", function() GameTooltip:Hide() end)
     end
 
-    -- Position cleanly to the right of the circular icon, under Name/Requires
+    -- Position cleanly above MyCraftingProfitBox (or bottom-left of SchematicForm) with zero overlap
     skillBar:ClearAllPoints()
-    if schematicFrame then
-        skillBar:SetPoint("TOPLEFT", schematicFrame, "TOPLEFT", 82, -62)
+    if profitBox and profitBox:IsShown() then
+        skillBar:SetPoint("BOTTOMLEFT", profitBox, "TOPLEFT", 0, 8)
+    elseif schematicFrame then
+        skillBar:SetPoint("BOTTOMLEFT", schematicFrame, "BOTTOMLEFT", 16, 66)
     elseif anchorTo then
         skillBar:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -18)
     else
-        skillBar:SetPoint("TOPLEFT", parent, "TOPLEFT", 440, -100)
+        skillBar:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 360, 66)
     end
 
     local profName, curSkill = C.GetProfessionInfo()
@@ -437,8 +467,11 @@ function UI.CreateOrUpdateSkillBar(parent)
     skillBar.segGreen:SetWidth(greenWidth)
     skillBar.segGray:SetWidth(grayWidth)
 
-    -- Overlaid numbers
-    skillBar.barText:SetText(string.format("%d      %d      %d      %d", orange, yellow, green, gray))
+    -- Overlaid numbers centered on each color segment
+    skillBar.labelOrange:SetText(tostring(orange))
+    skillBar.labelYellow:SetText(tostring(yellow))
+    skillBar.labelGreen:SetText(tostring(green))
+    skillBar.labelGray:SetText(tostring(gray))
 
     -- Status label using actual recipe difficulty so it always matches the list
     local diff = recipe.diffLevel
@@ -454,9 +487,23 @@ function UI.CreateOrUpdateSkillBar(parent)
     end
     skillBar.statusText:SetText(stateMsg)
 
-    -- Cursor position for current skill
-    local ratio = math.min(1, math.max(0, (curSkill - orange) / totalSpan))
-    local cursorX = math.floor(ratio * activeWidth)
+    -- Piecewise cursor position mapped to the actual rendered segment widths
+    local cursorX = 0
+    if curSkill >= gray then
+        cursorX = activeWidth + 4
+    elseif curSkill >= green then
+        local span = math.max(1, gray - green)
+        local frac = math.min(1, math.max(0, (curSkill - green) / span))
+        cursorX = orangeWidth + yellowWidth + math.floor(frac * greenWidth)
+    elseif curSkill >= yellow then
+        local span = math.max(1, green - yellow)
+        local frac = math.min(1, math.max(0, (curSkill - yellow) / span))
+        cursorX = orangeWidth + math.floor(frac * yellowWidth)
+    else
+        local span = math.max(1, yellow - orange)
+        local frac = math.min(1, math.max(0, (curSkill - orange) / span))
+        cursorX = math.floor(frac * orangeWidth)
+    end
     skillBar.cursor:ClearAllPoints()
     skillBar.cursor:SetPoint("CENTER", skillBar.bg, "LEFT", cursorX, 0)
 
@@ -1017,6 +1064,7 @@ end
 function UI.Refresh()
     if not sidePanel or not sidePanel:IsShown() then return end
 
+    UI.UpdateQueueButtons()
     local qCount = Q.GetCount()
     sidePanel.tabQueue:SetText(string.format("Queue (%d)", qCount))
 
@@ -1288,6 +1336,175 @@ function UI.OpenAtAH(frame, tabName)
     UI.Refresh()
     if tabName == "profit" and UI.AnnounceProfitScan then
         UI.AnnounceProfitScan()
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Live Crafting Timer Bar (per craft + Create All / batch countdown)
+-- ---------------------------------------------------------------------------
+local timerBar = nil
+local timerState = {
+    active = false,
+    spellID = nil,
+    name = "",
+    startMS = 0,
+    endMS = 0,
+    repeatLeft = 1,
+    batchTotal = 1,
+    batchDone = 0,
+    hideTimer = nil,
+}
+
+local function GetOrCreateTimerBar(parent)
+    if timerBar then return timerBar end
+
+    local bar = CreateFrame("Frame", "MyCraftingTimerBar", parent or UIParent, "BackdropTemplate")
+    bar:SetSize(340, 24)
+    bar:SetFrameStrata("HIGH")
+    if not bar.SetBackdrop and _G.BackdropTemplateMixin and _G.Mixin then
+        _G.Mixin(bar, _G.BackdropTemplateMixin)
+    end
+    if bar.SetBackdrop then
+        bar:SetBackdrop({
+            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true, tileSize = 16, edgeSize = 12,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        bar:SetBackdropColor(0.05, 0.05, 0.08, 0.92)
+        bar:SetBackdropBorderColor(0.65, 0.55, 0.25, 0.95)
+    end
+
+    local fill = bar:CreateTexture(nil, "ARTWORK")
+    fill:SetPoint("TOPLEFT", bar, "TOPLEFT", 3, -3)
+    fill:SetPoint("BOTTOMLEFT", bar, "BOTTOMLEFT", 3, 3)
+    fill:SetWidth(1)
+    fill:SetColorTexture(0.20, 0.68, 0.95, 0.75)
+    bar.fill = fill
+
+    local text = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    text:SetPoint("CENTER", bar, "CENTER", 0, 0)
+    text:SetShadowOffset(1, -1)
+    text:SetShadowColor(0, 0, 0, 1)
+    bar.text = text
+
+    bar:SetScript("OnUpdate", function(self)
+        if not timerState.active then return end
+        local nowMS = (_G.GetTime and _G.GetTime() or 0) * 1000
+        local durMS = math.max(1, timerState.endMS - timerState.startMS)
+        local elapsedMS = math.max(0, nowMS - timerState.startMS)
+        local pct = math.min(1, elapsedMS / durMS)
+        local craftLeft = math.max(0, (timerState.endMS - nowMS) / 1000)
+
+        local innerWidth = math.max(1, self:GetWidth() - 6)
+        self.fill:SetWidth(math.max(1, innerWidth * pct))
+
+        local repeatLeft = math.max(1, timerState.repeatLeft or 1)
+        local totalLeft = craftLeft + math.max(0, repeatLeft - 1) * (durMS / 1000)
+        local totalCount = math.max(repeatLeft, timerState.batchTotal or 1)
+        local currentNum = math.min(totalCount, (timerState.batchDone or 0) + 1)
+
+        if totalCount > 1 then
+            self.text:SetText(string.format(
+                "%s (%d/%d) — %s  |  All: %s",
+                timerState.name,
+                currentNum,
+                totalCount,
+                C.FormatDuration(craftLeft),
+                C.FormatDuration(totalLeft)
+            ))
+        else
+            self.text:SetText(string.format("%s — %s", timerState.name, C.FormatDuration(craftLeft)))
+        end
+    end)
+
+    bar:Hide()
+    timerBar = bar
+    return bar
+end
+
+function UI.OnCraftCastStart(spellID)
+    local profParent = _G.ProfessionsFrame or _G.TradeSkillFrame or _G.CraftFrame
+    local isProfOpen = profParent and profParent:IsShown()
+    if not isProfOpen and not Q.IsRunning() then return end
+
+    if not _G.UnitCastingInfo then return end
+    local name, _, _, startTimeMS, endTimeMS = _G.UnitCastingInfo("player")
+    if not name or not startTimeMS or not endTimeMS or endTimeMS <= startTimeMS then return end
+
+    if timerState.hideTimer then
+        timerState.hideTimer:Cancel()
+        timerState.hideTimer = nil
+    end
+
+    if spellID and _G.MyCraftingDB then
+        _G.MyCraftingDB.castTimes = _G.MyCraftingDB.castTimes or {}
+        _G.MyCraftingDB.castTimes[spellID] = math.floor(endTimeMS - startTimeMS)
+    end
+
+    local repeatLeft = C.GetRecipeRepeatCount and C.GetRecipeRepeatCount() or 1
+    if Q.IsRunning() then
+        local qList = Q.GetList()
+        if qList[1] and qList[1].count and qList[1].count > repeatLeft then
+            repeatLeft = qList[1].count
+        end
+    end
+
+    if not timerState.active or timerState.spellID ~= spellID or repeatLeft > timerState.batchTotal then
+        timerState.batchTotal = repeatLeft
+        timerState.batchDone = 0
+    end
+
+    timerState.active = true
+    timerState.spellID = spellID
+    timerState.name = name
+    timerState.startMS = startTimeMS
+    timerState.endMS = endTimeMS
+    timerState.repeatLeft = repeatLeft
+
+    local anchor = isProfOpen and profParent or UIParent
+    local bar = GetOrCreateTimerBar(anchor)
+    bar:SetParent(anchor)
+    bar:ClearAllPoints()
+    if isProfOpen then
+        bar:SetPoint("TOP", anchor, "BOTTOM", 0, -4)
+    else
+        bar:SetPoint("CENTER", UIParent, "CENTER", 0, -140)
+    end
+    bar:Show()
+end
+
+function UI.OnCraftCastSucceeded(spellID)
+    if not timerState.active then return end
+    timerState.batchDone = (timerState.batchDone or 0) + 1
+    if spellID and _G.MyCraftingDB and _G.MyCraftingDB.castTimes and _G.MyCraftingDB.castTimes[spellID] then
+        local profParent = _G.ProfessionsFrame or _G.TradeSkillFrame or _G.CraftFrame
+        if profParent and profParent:IsShown() then
+            UI.CreateOrUpdateSkillBar(profParent)
+        end
+    end
+end
+
+function UI.OnCraftCastStop(cancelled)
+    if not timerState.active then return end
+    if cancelled then
+        timerState.active = false
+        timerState.batchTotal = 1
+        timerState.batchDone = 0
+        if timerBar then timerBar:Hide() end
+        return
+    end
+    if _G.C_Timer and _G.C_Timer.NewTimer then
+        if timerState.hideTimer then timerState.hideTimer:Cancel() end
+        timerState.hideTimer = _G.C_Timer.NewTimer(0.35, function()
+            timerState.active = false
+            timerState.batchTotal = 1
+            timerState.batchDone = 0
+            if timerBar then timerBar:Hide() end
+        end)
+    else
+        timerState.active = false
+        if timerBar then timerBar:Hide() end
     end
 end
 

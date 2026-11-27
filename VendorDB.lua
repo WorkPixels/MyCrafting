@@ -72,6 +72,21 @@ for id, data in pairs(VENDOR_REAGENTS) do
     VENDOR_NAMES[data.name:lower()] = { id = id, cost = data.cost }
 end
 
+-- Cross-version merchant slot reader (Modern C_MerchantFrame + Classic GetMerchantItemInfo)
+local function GetVendorItemInfo(index)
+    if _G.C_MerchantFrame and _G.C_MerchantFrame.GetItemInfo then
+        local info = _G.C_MerchantFrame.GetItemInfo(index)
+        if not info then return nil end
+        local hasExtendedCost = (info.hasExtendedCost == true) or (info.currencyID ~= nil)
+        return info.name, info.texture, info.price or 0, info.stackCount or 1, info.numAvailable or -1, info.isPurchasable, hasExtendedCost
+    elseif _G.GetMerchantItemInfo then
+        local name, texture, price, quantity, numAvailable, isPurchasable, _, extendedCost = _G.GetMerchantItemInfo(index)
+        if not name then return nil end
+        return name, texture, price or 0, quantity or 1, numAvailable or -1, isPurchasable, extendedCost
+    end
+    return nil
+end
+
 function V.ScanMerchantPrices()
     if not V.IsMerchantOpen() or not _G.MyCraftingDB then return 0 end
     _G.MyCraftingDB.vendorPrices = _G.MyCraftingDB.vendorPrices or {}
@@ -80,8 +95,8 @@ function V.ScanMerchantPrices()
     local updated = 0
 
     for i = 1, numItems do
-        local name, _, price, quantity, numAvailable, isPurchasable, _, extendedCost = _G.GetMerchantItemInfo(i)
-        local link = _G.GetMerchantItemLink(i)
+        local name, _, price, quantity, numAvailable, _, extendedCost = GetVendorItemInfo(i)
+        local link = _G.GetMerchantItemLink and _G.GetMerchantItemLink(i)
         local itemID = link and C.GetItemIDFromLink(link)
         -- Cache unlimited-stock gold/silver/copper vendor items (ignore limited-stock/token items)
         if itemID and price and price > 0 and not extendedCost and numAvailable == -1 then
@@ -150,8 +165,8 @@ function V.ScanMerchantForShoppingList(shoppingList)
             local targetName = needItem.name and needItem.name:lower()
 
             for i = 1, numItems do
-                local name, texture, price, quantity, numAvailable, isPurchasable = _G.GetMerchantItemInfo(i)
-                local link = _G.GetMerchantItemLink(i)
+                local name, texture, price, quantity, numAvailable, isPurchasable, extendedCost = GetVendorItemInfo(i)
+                local link = _G.GetMerchantItemLink and _G.GetMerchantItemLink(i)
                 local itemID = link and C.GetItemIDFromLink(link)
 
                 local isMatch = false
@@ -161,14 +176,16 @@ function V.ScanMerchantForShoppingList(shoppingList)
                     isMatch = true
                 end
 
-                if isMatch and (numAvailable == -1 or numAvailable >= needItem.need) then
+                local avail = (numAvailable == nil) and -1 or numAvailable
+                if isMatch and not extendedCost and (isPurchasable ~= false) and (avail == -1 or avail > 0) then
+                    local buyCount = (avail == -1) and needItem.need or math.min(needItem.need, avail)
                     local singlePrice = (price or 0) / math.max(1, quantity or 1)
-                    local cost = singlePrice * needItem.need
+                    local cost = singlePrice * buyCount
                     table.insert(matches, {
                         merchantIndex = i,
                         itemID = targetID or itemID,
                         name = name,
-                        needCount = needItem.need,
+                        needCount = buyCount,
                         price = singlePrice,
                         cost = cost,
                         texture = texture,
@@ -191,12 +208,14 @@ function V.BuyItems(matches)
     for _, match in ipairs(matches) do
         local remaining = match.needCount
         local index = match.merchantIndex
-        local _, _, _, stackCount, numAvail = _G.GetMerchantItemInfo(index)
-        stackCount = stackCount or 1
+        local _, _, _, stackCount, numAvail = GetVendorItemInfo(index)
+        stackCount = math.max(1, stackCount or 1)
+        local maxStack = (_G.GetMerchantItemMaxStack and _G.GetMerchantItemMaxStack(index)) or 20
+        if maxStack < 1 then maxStack = 20 end
 
         -- Buy in batches respecting stack limits
         while remaining > 0 do
-            local buyAmount = math.min(remaining, 200)
+            local buyAmount = math.min(remaining, maxStack)
             if numAvail and numAvail > 0 then
                 buyAmount = math.min(buyAmount, numAvail)
             end
@@ -206,6 +225,9 @@ function V.BuyItems(matches)
                 _G.BuyMerchantItem(index, buyAmount)
                 totalBought = totalBought + buyAmount
                 remaining = remaining - buyAmount
+                if numAvail and numAvail > 0 then
+                    numAvail = numAvail - buyAmount
+                end
             else
                 break
             end

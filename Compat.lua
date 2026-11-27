@@ -238,23 +238,53 @@ function C.GetRecipeDifficultyThresholds(recipeID, curSkill, diffLevel)
     local orange = (info and (info.unlockedRecipeLevel or info.recipeLevel)) or nil
     local yellow = (info and info.trivialSkillLow) or nil
     local gray = (info and (info.trivialSkillHigh or info.maxTrivialLevel)) or nil
+    local green = nil
 
     if gray and gray > 1 then
-        if not orange or orange <= 1 then
-            orange = math.max(1, gray - 45)
-            if curSkill and diffLevel == 4 and orange > curSkill then
-                orange = curSkill
+        if yellow and yellow > 1 and yellow < gray then
+            green = math.floor((yellow + gray) / 2)
+            if not orange or orange <= 1 or orange >= yellow then
+                local step = math.max(10, math.floor((gray - yellow) / 2))
+                orange = math.max(1, yellow - step)
+            end
+        else
+            if not orange or orange <= 1 or orange >= gray then
+                orange = math.max(1, gray - 45)
+            end
+            yellow = orange + math.floor((gray - orange) * 0.4)
+            green = math.floor((yellow + gray) / 2)
+        end
+
+        -- Reconcile thresholds against actual live difficulty color & curSkill
+        if curSkill then
+            if diffLevel == 4 then
+                if orange > curSkill then
+                    orange = math.max(1, curSkill)
+                end
+                if yellow <= curSkill and curSkill < gray then
+                    yellow = math.min(gray - 2, curSkill + math.max(1, math.floor((gray - curSkill) * 0.35)))
+                end
+                green = math.floor((yellow + gray) / 2)
+            elseif diffLevel == 3 then
+                if yellow > curSkill then
+                    yellow = math.max(1, curSkill)
+                    orange = math.min(orange, yellow)
+                end
+                if green <= curSkill and curSkill < gray then
+                    green = math.min(gray - 1, curSkill + math.max(1, math.floor((gray - curSkill) * 0.5)))
+                end
+            elseif diffLevel == 2 then
+                if green > curSkill then
+                    green = math.max(1, curSkill)
+                    yellow = math.min(yellow, green)
+                    orange = math.min(orange, yellow)
+                end
             end
         end
-        if not yellow or yellow <= orange or yellow >= gray then
-            local span = gray - orange
-            yellow = orange + math.floor(span * 0.35)
-        end
-        -- Ensure consistency with actual recipe difficulty color if Orange
-        if curSkill and diffLevel == 4 and yellow <= curSkill and curSkill < gray then
-            yellow = math.min(gray - 2, curSkill + math.max(1, math.floor((gray - curSkill) * 0.35)))
-        end
-        local green = math.floor((yellow + gray) / 2)
+
+        orange = math.max(1, math.min(orange, gray))
+        yellow = math.max(orange, math.min(yellow, gray))
+        green = math.max(yellow, math.min(green, gray))
         return orange, yellow, green, gray
     end
 
@@ -739,4 +769,55 @@ function C.CloseTradeSkill()
     if _G.CloseCraft then
         pcall(_G.CloseCraft)
     end
+end
+
+-- Returns cast time in seconds for a recipeID, or nil if unknown/instant
+function C.GetRecipeCastTime(recipeID)
+    if not recipeID then return nil end
+
+    local cachedMS = _G.MyCraftingDB and _G.MyCraftingDB.castTimes and _G.MyCraftingDB.castTimes[recipeID]
+    if cachedMS and cachedMS > 0 then
+        return cachedMS / 1000
+    end
+
+    if _G.C_Spell and _G.C_Spell.GetSpellInfo then
+        local info = SafeCall(_G.C_Spell.GetSpellInfo, recipeID)
+        if type(info) == "table" and info.castTime and info.castTime > 0 then
+            return info.castTime / 1000
+        end
+    end
+
+    if _G.GetSpellInfo then
+        local _, _, _, castTime = SafeCall(_G.GetSpellInfo, recipeID)
+        if castTime and castTime > 0 then
+            return castTime / 1000
+        end
+    end
+
+    return nil
+end
+
+function C.GetRecipeRepeatCount()
+    if CTS and CTS.GetRecipeRepeatCount then
+        local count = SafeCall(CTS.GetRecipeRepeatCount)
+        if type(count) == "number" and count > 0 then
+            return count
+        end
+    end
+    return 1
+end
+
+function C.FormatDuration(seconds)
+    if not seconds or seconds <= 0 then return "0.0s" end
+    if seconds < 60 then
+        return string.format("%.1fs", seconds)
+    end
+    local mins = math.floor(seconds / 60)
+    local secs = math.floor(seconds % 60)
+    if mins < 60 then
+        return string.format("%dm %02ds", mins, secs)
+    end
+    local hrs = math.floor(mins / 60)
+    mins = mins % 60
+    return string.format("%dh %02dm", hrs, mins)
 end

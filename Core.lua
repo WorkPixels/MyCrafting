@@ -15,6 +15,7 @@ local DEFAULT_DB = {
     ahPrices = {},
     knownReagents = {},
     knownRecipes = {},
+    castTimes = {},
     options = {
         sidePanelOpen = true,
         autoBuyVendor = false,
@@ -25,6 +26,7 @@ local DEFAULT_DB = {
         playQueueSound = true,
         showCraftProfit = true,
         autoScanAH = true,
+        autoConfirmEnchant = true,
     },
 }
 
@@ -61,19 +63,111 @@ end
 -- ---------------------------------------------------------------------------
 -- Merchant Auto-Buy Check
 -- ---------------------------------------------------------------------------
+local merchantAutoBought = false
+
+local popupHooked = false
+
+local function GetPopupAcceptButton(popup)
+    if not popup then return nil end
+    if popup.GetButton1 then
+        local ok, btn = pcall(popup.GetButton1, popup)
+        if ok and btn then return btn end
+    end
+    if popup.button1 then return popup.button1 end
+    if popup.Button1 then return popup.Button1 end
+    if popup.GetName then
+        local name = popup:GetName()
+        if name and _G[name .. "Button1"] then
+            return _G[name .. "Button1"]
+        end
+    end
+    return nil
+end
+
+local function IsReplaceEnchantPopup(popup, which)
+    which = which or (popup and popup.which)
+    if type(which) == "string" then
+        local upper = which:upper()
+        if upper == "TRADE_REPLACE_ENCHANT" or upper == "BIND_ENCHANT" then
+            return false
+        end
+        if upper == "REPLACE_ENCHANT" or (upper:find("ENCHANT", 1, true) and (upper:find("REPLACE", 1, true) or upper:find("CONFIRM", 1, true))) then
+            return true
+        end
+    end
+
+    if popup then
+        local fs = (popup.GetTextFontString and popup:GetTextFontString())
+            or popup.text
+            or (popup.GetName and popup:GetName() and _G[popup:GetName() .. "Text"])
+        if fs and fs.GetText then
+            local ok, text = pcall(fs.GetText, fs)
+            if ok and type(text) == "string" and not (_G.issecretvalue and _G.issecretvalue(text)) then
+                local lower = text:lower()
+                if lower:find("do you want to replace", 1, true) and not lower:find("trade", 1, true) then
+                    return true
+                end
+            end
+        end
+    end
+
+    return false
+end
+
+local function ConfirmPopupNow(popup, which)
+    if not (_G.MyCraftingDB and _G.MyCraftingDB.options and _G.MyCraftingDB.options.autoConfirmEnchant ~= false) then
+        return
+    end
+    if not IsReplaceEnchantPopup(popup, which) then return end
+
+    local resolvedWhich = which or (popup and popup.which) or "REPLACE_ENCHANT"
+    if popup then
+        local btn = GetPopupAcceptButton(popup)
+        if btn and btn.Click and (not btn.IsEnabled or btn:IsEnabled()) then
+            pcall(btn.Click, btn)
+        end
+    end
+
+    if not popup or (popup.IsShown and popup:IsShown()) then
+        if _G.ReplaceEnchant then
+            pcall(_G.ReplaceEnchant)
+        end
+        if _G.StaticPopup_Hide then
+            pcall(_G.StaticPopup_Hide, resolvedWhich)
+        end
+    end
+end
+
+local function TryAutoConfirmEnchant(which)
+    local targetPopup = nil
+    for i = 1, 4 do
+        local popup = _G["StaticPopup" .. i]
+        if popup and popup:IsShown() and IsReplaceEnchantPopup(popup, which or popup.which) then
+            targetPopup = popup
+            break
+        end
+    end
+    ConfirmPopupNow(targetPopup, which)
+end
+
 local function CheckMerchantAutoBuy()
+    if merchantAutoBought then return end
     if not _G.MyCraftingDB or not _G.MyCraftingDB.options or not _G.MyCraftingDB.options.autoBuyVendor then
+        return
+    end
+    if not V.IsMerchantOpen() then
         return
     end
 
     local shoppingList = Q.GetShoppingList()
     local matches, totalCost = V.ScanMerchantForShoppingList(shoppingList)
     if #matches > 0 then
+        merchantAutoBought = true
         local count = V.BuyItems(matches)
         if count > 0 then
             DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff33ff99MyCrafting:|r Auto-purchased %d shopping list reagent(s) for %s.", count, C.FormatMoney(totalCost)))
-            if UI.Elements.mainFrame and UI.Elements.mainFrame:IsShown() then
-                UI.UpdateRightPanel()
+            if UI and UI.Refresh then
+                UI.Refresh()
             end
         end
     end
@@ -103,8 +197,11 @@ local EVENTS_TO_REGISTER = {
     "CRAFT_CLOSE",
     "BANKFRAME_OPENED",
     "MERCHANT_SHOW",
+    "MERCHANT_UPDATE",
+    "MERCHANT_CLOSED",
     "BAG_UPDATE_DELAYED",
     "BAG_UPDATE",
+    "REPLACE_ENCHANT",
     "TRADE_SKILL_DETAILS_UPDATE",
     "AUCTION_HOUSE_SHOW",
     "AUCTION_HOUSE_CLOSED",
@@ -121,6 +218,8 @@ for _, evt in ipairs(EVENTS_TO_REGISTER) do
     SafeRegisterEvent(eventFrame, evt)
 end
 
+SafeRegisterUnitEvent(eventFrame, "UNIT_SPELLCAST_START", "player")
+SafeRegisterUnitEvent(eventFrame, "UNIT_SPELLCAST_STOP", "player")
 SafeRegisterUnitEvent(eventFrame, "UNIT_SPELLCAST_SUCCEEDED", "player")
 SafeRegisterUnitEvent(eventFrame, "UNIT_SPELLCAST_FAILED", "player")
 SafeRegisterUnitEvent(eventFrame, "UNIT_SPELLCAST_INTERRUPTED", "player")
@@ -182,6 +281,22 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
             if NS.Options and NS.Options.RegisterBlizzardPanel then
                 NS.Options.RegisterBlizzardPanel()
             end
+            if not popupHooked then
+                popupHooked = true
+                for i = 1, 4 do
+                    local popup = _G["StaticPopup" .. i]
+                    if popup and popup.HookScript then
+                        popup:HookScript("OnShow", function(self)
+                            ConfirmPopupNow(self, self.which)
+                        end)
+                    end
+                end
+                if _G.StaticPopup_Show and _G.hooksecurefunc then
+                    _G.hooksecurefunc("StaticPopup_Show", function(which)
+                        TryAutoConfirmEnchant(which)
+                    end)
+                end
+            end
 
             DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99MyCrafting v1.0.0|r loaded. Enhancing default crafting interface.")
         elseif name == "Blizzard_Professions" or name == "Blizzard_TradeSkillUI" or name == "Blizzard_CraftUI" then
@@ -209,35 +324,72 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
             UI.HideSidePanel()
         end
 
+    elseif event == "UNIT_SPELLCAST_START" then
+        local unit, castGUID, spellID = ...
+        if unit == "player" and UI and UI.OnCraftCastStart then
+            UI.OnCraftCastStart(spellID)
+        end
+
+    elseif event == "UNIT_SPELLCAST_STOP" then
+        local unit = ...
+        if unit == "player" and UI and UI.OnCraftCastStop then
+            UI.OnCraftCastStop(false)
+        end
+
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
         local unit, castGUID, spellID = ...
         if unit == "player" then
             local spellName = C.GetSpellName(spellID)
-            Q.OnCraftSucceeded(spellName)
+            Q.OnCraftSucceeded(spellName, spellID)
+            if UI and UI.OnCraftCastSucceeded then
+                UI.OnCraftCastSucceeded(spellID)
+            end
             UI.Refresh()
         end
 
     elseif event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED" then
-        local unit = ...
+        local unit, _, spellID = ...
         if unit == "player" then
-            Q.OnCraftFailed()
+            Q.OnCraftFailed(spellID)
+            if UI and UI.OnCraftCastStop then
+                UI.OnCraftCastStop(true)
+            end
         end
 
     elseif event == "BANKFRAME_OPENED" then
         ScanBankInventory()
 
     elseif event == "MERCHANT_SHOW" then
+        merchantAutoBought = false
+        local function HandleMerchantReady()
+            if V and V.ScanMerchantPrices then
+                V.ScanMerchantPrices()
+            end
+            CheckMerchantAutoBuy()
+            local parent = _G.ProfessionsFrame or _G.TradeSkillFrame or _G.CraftFrame
+            if parent and parent:IsShown() then
+                UI.CreateOrUpdateSkillBar(parent)
+            end
+        end
+        HandleMerchantReady()
+        if _G.C_Timer and _G.C_Timer.After then
+            _G.C_Timer.After(0.2, HandleMerchantReady)
+        end
+
+    elseif event == "MERCHANT_UPDATE" then
         if V and V.ScanMerchantPrices then
             V.ScanMerchantPrices()
         end
         CheckMerchantAutoBuy()
-        local parent = _G.ProfessionsFrame or _G.TradeSkillFrame or _G.CraftFrame
-        if parent and parent:IsShown() then
-            UI.CreateOrUpdateSkillBar(parent)
-        end
+
+    elseif event == "MERCHANT_CLOSED" then
+        merchantAutoBought = false
 
     elseif event == "BAG_UPDATE_DELAYED" then
         UI.Refresh()
+
+    elseif event == "REPLACE_ENCHANT" then
+        TryAutoConfirmEnchant("REPLACE_ENCHANT")
 
     elseif event == "AUCTION_HOUSE_SHOW" then
         if A then

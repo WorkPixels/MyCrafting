@@ -338,15 +338,49 @@ function Q.ProcessNext()
 end
 
 -- On craft completed event
-function Q.OnCraftSucceeded(spellName)
-    if not isRunning or isPaused then return end
-    if not currentCraftTarget then return end
+local function DoesRecipeMatchCast(entry, spellName, spellID)
+    if not entry then return false end
+    if spellID and entry.id and spellID == entry.id then
+        return true
+    end
+    if spellName and entry.name and spellName:lower() == entry.name:lower() then
+        return true
+    end
+    return false
+end
 
-    -- Decrement count as each item in the batch finishes
-    currentCraftTarget.count = currentCraftTarget.count - 1
-    if currentCraftTarget.count <= 0 then
-        table.remove(queueList, 1)
-        currentCraftTarget = nil
+function Q.OnCraftSucceeded(spellName, spellID)
+    local matchIndex = nil
+    local wasRunningTarget = false
+
+    if isRunning and not isPaused and currentCraftTarget and queueList[1] == currentCraftTarget then
+        if DoesRecipeMatchCast(currentCraftTarget, spellName, spellID) or (not spellID and not spellName) then
+            matchIndex = 1
+            wasRunningTarget = true
+        end
+    end
+
+    if not matchIndex then
+        for i, entry in ipairs(queueList) do
+            if DoesRecipeMatchCast(entry, spellName, spellID) then
+                matchIndex = i
+                if entry == currentCraftTarget then
+                    wasRunningTarget = true
+                end
+                break
+            end
+        end
+    end
+
+    if not matchIndex then return end
+
+    local matched = queueList[matchIndex]
+    matched.count = matched.count - 1
+    if matched.count <= 0 then
+        table.remove(queueList, matchIndex)
+        if wasRunningTarget or matched == currentCraftTarget then
+            currentCraftTarget = nil
+        end
         NotifyListeners("QUEUE_UPDATED")
 
         if #queueList == 0 then
@@ -355,7 +389,7 @@ function Q.OnCraftSucceeded(spellName)
             if not (_G.MyCraftingDB and _G.MyCraftingDB.options and _G.MyCraftingDB.options.playQueueSound == false) then
                 C.PlaySound(SOUNDKIT and SOUNDKIT.LEVELUPSOUND or 618)
             end
-        else
+        elseif isRunning and not isPaused then
             -- Modern clients require a hardware click to start a different recipe
             isPaused = true
             NotifyListeners("QUEUE_STATE_CHANGED")
@@ -368,10 +402,12 @@ function Q.OnCraftSucceeded(spellName)
 end
 
 -- Watch for failures or interruptions
-function Q.OnCraftFailed()
+function Q.OnCraftFailed(spellID)
     if isRunning and currentCraftTarget then
-        currentCraftTarget = nil
-        Q.Pause()
+        if not spellID or not currentCraftTarget.id or spellID == currentCraftTarget.id then
+            currentCraftTarget = nil
+            Q.Pause()
+        end
     end
 end
 
