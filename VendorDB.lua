@@ -186,6 +186,7 @@ function V.ScanMerchantForShoppingList(shoppingList)
                         itemID = targetID or itemID,
                         name = name,
                         needCount = buyCount,
+                        requestedCount = needItem.need,
                         price = singlePrice,
                         cost = cost,
                         texture = texture,
@@ -235,4 +236,48 @@ function V.BuyItems(matches)
     end
 
     return totalBought
+end
+
+function V.BuyItemsWithVerification(matches, onComplete)
+    if not matches or #matches == 0 then
+        if onComplete then onComplete({}) end
+        return 0
+    end
+
+    local snapshots = {}
+    for _, m in ipairs(matches) do
+        table.insert(snapshots, {
+            itemID = m.itemID,
+            name = m.name or ("Item #" .. tostring(m.itemID or "?")),
+            beforeCount = C.GetItemCount(m.itemID or m.name, false),
+            requested = m.requestedCount or m.needCount or 0,
+        })
+    end
+
+    local bought = V.BuyItems(matches)
+
+    local function VerifyNow()
+        local shortfalls = {}
+        for _, snap in ipairs(snapshots) do
+            local afterCount = C.GetItemCount(snap.itemID or snap.name, false)
+            local actualBought = math.max(0, afterCount - snap.beforeCount)
+            if actualBought < snap.requested then
+                table.insert(shortfalls, string.format("%s (%d/%d)", snap.name, actualBought, snap.requested))
+            end
+        end
+        if #shortfalls > 0 then
+            DEFAULT_CHAT_FRAME:AddMessage("|cffff4040MyCrafting Alert:|r Failed to purchase all queued vendor reagents (bags full, low gold, or limited stock): " .. table.concat(shortfalls, ", "))
+        end
+        if onComplete then
+            onComplete(shortfalls)
+        end
+    end
+
+    if _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(0.6, VerifyNow)
+    else
+        VerifyNow()
+    end
+
+    return bought
 end

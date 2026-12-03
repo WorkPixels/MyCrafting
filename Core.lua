@@ -27,6 +27,7 @@ local DEFAULT_DB = {
         showCraftProfit = true,
         autoScanAH = true,
         autoConfirmEnchant = true,
+        autoTrackGathering = true,
     },
 }
 
@@ -114,10 +115,22 @@ local function IsReplaceEnchantPopup(popup, which)
     return false
 end
 
+local function IsCraftingEnchantContext()
+    local profFrame = _G.ProfessionsFrame or _G.TradeSkillFrame or _G.CraftFrame
+    if not (profFrame and profFrame:IsShown()) then
+        return false
+    end
+    if _G.CharacterFrame and _G.CharacterFrame:IsShown() and _G.CharacterFrame.IsMouseOver and _G.CharacterFrame:IsMouseOver() then
+        return false
+    end
+    return true
+end
+
 local function ConfirmPopupNow(popup, which)
     if not (_G.MyCraftingDB and _G.MyCraftingDB.options and _G.MyCraftingDB.options.autoConfirmEnchant ~= false) then
         return
     end
+    if not IsCraftingEnchantContext() then return end
     if not IsReplaceEnchantPopup(popup, which) then return end
 
     local resolvedWhich = which or (popup and popup.which) or "REPLACE_ENCHANT"
@@ -125,16 +138,15 @@ local function ConfirmPopupNow(popup, which)
         local btn = GetPopupAcceptButton(popup)
         if btn and btn.Click and (not btn.IsEnabled or btn:IsEnabled()) then
             pcall(btn.Click, btn)
+            return
         end
     end
 
-    if not popup or (popup.IsShown and popup:IsShown()) then
-        if _G.ReplaceEnchant then
-            pcall(_G.ReplaceEnchant)
-        end
-        if _G.StaticPopup_Hide then
-            pcall(_G.StaticPopup_Hide, resolvedWhich)
-        end
+    if _G.ReplaceEnchant then
+        pcall(_G.ReplaceEnchant)
+    end
+    if _G.StaticPopup_Hide then
+        pcall(_G.StaticPopup_Hide, resolvedWhich)
     end
 end
 
@@ -150,6 +162,59 @@ local function TryAutoConfirmEnchant(which)
     ConfirmPopupNow(targetPopup, which)
 end
 
+local function RestoreGatheringTracking()
+    if not (_G.MyCraftingDB and _G.MyCraftingDB.options and _G.MyCraftingDB.options.autoTrackGathering ~= false) then
+        return
+    end
+    if _G.UnitIsDeadOrGhost and _G.UnitIsDeadOrGhost("player") then
+        return
+    end
+
+    local getNum = (_G.C_Minimap and _G.C_Minimap.GetNumTrackingTypes) or _G.GetNumTrackingTypes
+    local getInfo = (_G.C_Minimap and _G.C_Minimap.GetTrackingInfo) or _G.GetTrackingInfo
+    local setTracking = (_G.C_Minimap and _G.C_Minimap.SetTracking) or _G.SetTracking
+    if not (getNum and getInfo and setTracking) then
+        return
+    end
+
+    local okNum, numTypes = pcall(getNum)
+    if not okNum or type(numTypes) ~= "number" or numTypes <= 0 then
+        return
+    end
+
+    local enabled = {}
+    for i = 1, numTypes do
+        local okInfo, r1, _, r3, _, _, r6 = pcall(getInfo, i)
+        if okInfo and r1 ~= nil then
+            local name, active, spellID
+            if type(r1) == "table" then
+                name = r1.name
+                active = r1.active
+                spellID = r1.spellID
+            else
+                name = r1
+                active = r3
+                spellID = r6
+            end
+
+            local lower = type(name) == "string" and name:lower() or ""
+            local isGathering = (spellID == 2580) or (spellID == 2383)
+                or (lower == "find minerals") or (lower == "find herbs")
+
+            if isGathering and not active then
+                local okSet = pcall(setTracking, i, true)
+                if okSet then
+                    table.insert(enabled, name or (spellID == 2580 and "Find Minerals" or "Find Herbs"))
+                end
+            end
+        end
+    end
+
+    if #enabled > 0 then
+        DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99MyCrafting:|r Re-enabled tracking: " .. table.concat(enabled, ", "))
+    end
+end
+
 local function CheckMerchantAutoBuy()
     if merchantAutoBought then return end
     if not _G.MyCraftingDB or not _G.MyCraftingDB.options or not _G.MyCraftingDB.options.autoBuyVendor then
@@ -163,7 +228,12 @@ local function CheckMerchantAutoBuy()
     local matches, totalCost = V.ScanMerchantForShoppingList(shoppingList)
     if #matches > 0 then
         merchantAutoBought = true
-        local count = V.BuyItems(matches)
+        local buyFn = V.BuyItemsWithVerification or V.BuyItems
+        local count = buyFn(matches, function()
+            if UI and UI.Refresh then
+                UI.Refresh()
+            end
+        end)
         if count > 0 then
             DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff33ff99MyCrafting:|r Auto-purchased %d shopping list reagent(s) for %s.", count, C.FormatMoney(totalCost)))
             if UI and UI.Refresh then
@@ -202,6 +272,8 @@ local EVENTS_TO_REGISTER = {
     "BAG_UPDATE_DELAYED",
     "BAG_UPDATE",
     "REPLACE_ENCHANT",
+    "PLAYER_UNGHOST",
+    "PLAYER_ALIVE",
     "TRADE_SKILL_DETAILS_UPDATE",
     "AUCTION_HOUSE_SHOW",
     "AUCTION_HOUSE_CLOSED",
@@ -391,6 +463,13 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
     elseif event == "REPLACE_ENCHANT" then
         TryAutoConfirmEnchant("REPLACE_ENCHANT")
 
+    elseif event == "PLAYER_UNGHOST" or event == "PLAYER_ALIVE" then
+        if _G.C_Timer and _G.C_Timer.After then
+            _G.C_Timer.After(0.5, RestoreGatheringTracking)
+        else
+            RestoreGatheringTracking()
+        end
+
     elseif event == "AUCTION_HOUSE_SHOW" then
         if A then
             A.InjectScanButton()
@@ -460,6 +539,9 @@ local function PrintHelp()
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffd100/mc|r - Toggle MyCrafting side panel on the profession window")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffd100/mc config|r - Open the graphical Options window")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffd100/mc queue|r - Show current queue status")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffd100/mc craft|r - Start, pause, or resume crafting the queue")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffd100/mc pause|r - Pause the crafting queue")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cffffd100/mc resume|r - Resume crafting the queue")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffd100/mc shop|r - Print shopping list to chat")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffd100/mc clear|r - Clear crafting queue")
     DEFAULT_CHAT_FRAME:AddMessage("  |cffffd100/mc autobuy [on|off]|r - Toggle auto-buy vendor reagents at merchants")
@@ -485,6 +567,19 @@ _G.SlashCmdList["MYCRAFTING"] = function(msg)
         for i, item in ipairs(qList) do
             DEFAULT_CHAT_FRAME:AddMessage(string.format("  [%d] %dx %s", i, item.count, item.name))
         end
+    elseif cmd == "craft" or cmd == "run" or cmd == "go" then
+        if Q.ToggleRun then Q.ToggleRun() end
+        if UI and UI.UpdateQueueButtons then UI.UpdateQueueButtons() end
+    elseif cmd == "pause" then
+        Q.Pause()
+        if UI and UI.UpdateQueueButtons then UI.UpdateQueueButtons() end
+    elseif cmd == "resume" then
+        if Q.IsRunning() and Q.IsPaused() then
+            Q.Resume()
+        elseif not Q.IsRunning() then
+            Q.Start()
+        end
+        if UI and UI.UpdateQueueButtons then UI.UpdateQueueButtons() end
     elseif cmd == "shop" then
         Q.ShareToChat("SELF")
     elseif cmd == "ahscan" or cmd == "scan" then

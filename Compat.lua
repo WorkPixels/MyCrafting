@@ -213,6 +213,60 @@ function C.GetProfessionInfo()
     return "Professions", 0, 0, nil
 end
 
+function C.GetServerLagSeconds()
+    if _G.GetNetStats then
+        local _, _, latHome, latWorld = SafeCall(_G.GetNetStats)
+        local lagMS = math.max(latWorld or 0, latHome or 0)
+        if lagMS > 0 then
+            return math.min(2.0, lagMS / 1000)
+        end
+    end
+    return 0
+end
+
+function C.GetRecipeProfession(recipeID)
+    if recipeID and CTS and CTS.GetProfessionInfoByRecipeID then
+        local info = SafeCall(CTS.GetProfessionInfoByRecipeID, recipeID)
+        if type(info) == "table" then
+            local name = info.parentProfessionName or info.professionName
+            local skillLineID = info.parentProfessionID or info.professionID
+            if name and name ~= "" then
+                return name, skillLineID
+            end
+        end
+    end
+    local profName = C.GetProfessionInfo()
+    return profName, nil
+end
+
+function C.OpenProfession(profName, skillLineID)
+    local targetID = skillLineID
+    if not targetID and profName and profName ~= "" and _G.GetProfessions and _G.GetProfessionInfo then
+        local target = profName:lower()
+        if target == "smelting" then target = "mining" end
+        local profs = { _G.GetProfessions() }
+        for i = 1, 6 do
+            local idx = profs[i]
+            if idx then
+                local name, _, _, _, _, _, skillLine = _G.GetProfessionInfo(idx)
+                if name then
+                    local lower = name:lower()
+                    if lower == target or lower:find(target, 1, true) then
+                        targetID = skillLine
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    if CTS and CTS.OpenTradeSkill and targetID then
+        local ok = pcall(CTS.OpenTradeSkill, targetID)
+        if ok then return true end
+    end
+    return false
+end
+
 function C.GetSpellName(spellID)
     if not spellID then return nil end
     if _G.C_Spell and _G.C_Spell.GetSpellInfo then

@@ -47,10 +47,21 @@ function Q.Add(recipe, count)
     if not recipe or not recipe.name then return end
     count = math.max(1, tonumber(count) or 1)
 
+    local prof, skillLineID = recipe.prof, recipe.skillLineID
+    if (not prof or prof == "") and C.GetRecipeProfession then
+        local detectedProf, detectedID = C.GetRecipeProfession(recipe.id)
+        prof = detectedProf
+        skillLineID = skillLineID or detectedID
+    end
+
     -- Check if identical recipe already exists in queue, if so append count
     for _, item in ipairs(queueList) do
         if item.name == recipe.name then
             item.count = item.count + count
+            if (not item.prof or item.prof == "") and prof then
+                item.prof = prof
+                item.skillLineID = skillLineID
+            end
             NotifyListeners("QUEUE_UPDATED")
             return
         end
@@ -66,6 +77,8 @@ function Q.Add(recipe, count)
         source = recipe.source,
         itemLink = recipe.itemLink,
         outputItemID = recipe.outputItemID,
+        prof = prof,
+        skillLineID = skillLineID,
     }
     table.insert(queueList, entry)
     NotifyListeners("QUEUE_UPDATED")
@@ -271,6 +284,18 @@ function Q.Stop()
     NotifyListeners("QUEUE_STATE_CHANGED")
 end
 
+function Q.ToggleRun()
+    if isRunning then
+        if isPaused then
+            Q.Resume()
+        else
+            Q.Pause()
+        end
+    else
+        Q.Start()
+    end
+end
+
 -- Check if player can craft the specified item (has reagents) and return max craftable
 local function CanCraftItem(item)
     if not item or not item.reagents then return false, nil, 0 end
@@ -309,6 +334,44 @@ function Q.ProcessNext()
     end
 
     local topItem = queueList[1]
+
+    -- Auto-switch to the queued recipe's profession window if needed
+    local targetProf = topItem.prof
+    if (not targetProf or targetProf == "") and C.GetRecipeProfession and topItem.id then
+        local detectedProf, detectedID = C.GetRecipeProfession(topItem.id)
+        targetProf = detectedProf
+        topItem.prof = detectedProf
+        topItem.skillLineID = topItem.skillLineID or detectedID
+    end
+    if targetProf and targetProf ~= "" and targetProf ~= "Professions" then
+        local pf = _G.ProfessionsFrame or _G.TradeSkillFrame or _G.CraftFrame
+        local isOpen = pf and pf:IsShown()
+        local curProf = isOpen and C.GetProfessionInfo() or nil
+        local normTarget = targetProf:lower()
+        if normTarget == "smelting" then normTarget = "mining" end
+        local normCur = curProf and curProf:lower() or ""
+        if normCur == "smelting" then normCur = "mining" end
+
+        if not isOpen or normCur ~= normTarget then
+            local switched = C.OpenProfession and C.OpenProfession(targetProf, topItem.skillLineID)
+            if switched then
+                local newProf = C.GetProfessionInfo()
+                local normNew = newProf and newProf:lower() or ""
+                if normNew == "smelting" then normNew = "mining" end
+                if normNew ~= normTarget then
+                    isPaused = true
+                    NotifyListeners("QUEUE_STATE_CHANGED")
+                    DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff33ff99MyCrafting:|r Opened |cffffd100%s|r for %s. Click |cff00ff00Resume|r (or run |cffffd100/mc craft|r) to craft.", targetProf, topItem.name))
+                    return
+                end
+            elseif not isOpen then
+                Q.Pause()
+                DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff33ff99MyCrafting:|r Please open |cffffd100%s|r to craft %s.", targetProf, topItem.name))
+                return
+            end
+        end
+    end
+
     local canCraft, missingReagent, maxCraft = CanCraftItem(topItem)
     if not canCraft then
         Q.Pause()

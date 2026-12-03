@@ -292,13 +292,14 @@ function UI.CreateOrUpdateProfitDisplay(parent, recipe)
 
     local perSec = C.GetRecipeCastTime and C.GetRecipeCastTime(recipe.id)
     if perSec and perSec > 0 then
+        local lagSec = C.GetServerLagSeconds and C.GetServerLagSeconds() or 0
         local craftable = recipe.craftable or 0
         if craftable > 1 then
             profitBox.timeLine:SetText(string.format(
                 "|cffaaaaaaTime:|r %s each  |  All [%d]: |cffffffff%s|r",
                 C.FormatDuration(perSec),
                 craftable,
-                C.FormatDuration(perSec * craftable)
+                C.FormatDuration((perSec + lagSec) * craftable)
             ))
         else
             profitBox.timeLine:SetText(string.format("|cffaaaaaaTime:|r %s per craft", C.FormatDuration(perSec)))
@@ -746,19 +747,13 @@ function UI.GetSidePanel(parent)
     queueControls:SetPoint("BOTTOMLEFT", sidePanel, "BOTTOMLEFT", 12, 10)
     sidePanel.queueControls = queueControls
 
-    local btnRunQueue = CreateFrame("Button", nil, queueControls, "UIPanelButtonTemplate")
+    local btnRunQueue = CreateFrame("Button", "MyCraftingCraftQueueBtn", queueControls, "UIPanelButtonTemplate")
     btnRunQueue:SetSize(116, 26)
     btnRunQueue:SetPoint("LEFT", queueControls, "LEFT", 0, 0)
     btnRunQueue:SetText("|cff00ff00Craft Queue|r")
     btnRunQueue:SetScript("OnClick", function()
-        if Q.IsRunning() then
-            if Q.IsPaused() then
-                Q.Resume()
-            else
-                Q.Pause()
-            end
-        else
-            Q.Start()
+        if Q.ToggleRun then
+            Q.ToggleRun()
         end
         UI.UpdateQueueButtons()
     end)
@@ -802,7 +797,10 @@ function UI.GetSidePanel(parent)
         if #matches == 0 then
             DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99MyCrafting:|r Merchant does not sell any needed shopping list reagents (or merchant window not open).")
         else
-            local count = V.BuyItems(matches)
+            local buyFn = V.BuyItemsWithVerification or V.BuyItems
+            local count = buyFn(matches, function()
+                UI.Refresh()
+            end)
             DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff33ff99MyCrafting:|r Purchased %d reagent(s) for %s.", count, C.FormatMoney(totalCost)))
             UI.Refresh()
         end
@@ -814,6 +812,46 @@ function UI.GetSidePanel(parent)
     end)
 
     return sidePanel
+end
+
+-- Calculates max crafts possible using non-vendor reagents in bags (ignoring missing vendor mats)
+local function GetQueueAllCount(recipe)
+    if not recipe or not recipe.reagents or #recipe.reagents == 0 then
+        return 0, nil, {}
+    end
+
+    local maxCrafts = nil
+    local missingNonVendor = nil
+    local vendorMats = {}
+
+    for _, r in ipairs(recipe.reagents) do
+        local rID = r.itemID or r.id or C.GetItemIDFromLink(r.link)
+        local req = math.max(1, r.count or r.need or 1)
+        local have = C.GetItemCount(rID or r.name, false)
+        local isVendor = V.IsVendorReagent(rID, r.name)
+
+        if isVendor then
+            table.insert(vendorMats, {
+                name = r.name or "Vendor Reagent",
+                req = req,
+                have = have,
+            })
+        else
+            local possible = math.floor(have / req)
+            if not maxCrafts or possible < maxCrafts then
+                maxCrafts = possible
+            end
+            if possible <= 0 and not missingNonVendor then
+                missingNonVendor = r.name or "materials"
+            end
+        end
+    end
+
+    if maxCrafts == nil then
+        maxCrafts = math.max(1, recipe.craftable or 1)
+    end
+
+    return maxCrafts, missingNonVendor, vendorMats
 end
 
 -- ---------------------------------------------------------------------------
@@ -885,6 +923,81 @@ function UI.InjectQueueButton(parent)
     btnQueue:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     parent.MyCraftingQueueBtn = btnQueue
+
+    -- [Queue All] Button next to [+ Queue] (queues max crafts ignoring missing vendor mats)
+    local btnQueueAll = CreateFrame("Button", "MyCraftingQueueAllButton", cp or parent, "UIPanelButtonTemplate")
+    btnQueueAll:SetSize(76, 22)
+    btnQueueAll:SetPoint("LEFT", btnQueue, "RIGHT", 4, 0)
+    btnQueueAll:SetText("Queue All")
+    btnQueueAll:SetScript("OnClick", function()
+        local recipe = C.GetSelectedRecipe()
+        if not recipe then
+            DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99MyCrafting:|r No craftable recipe selected.")
+            return
+        end
+
+        local count, missingNonVendor, vendorMats = GetQueueAllCount(recipe)
+        if not count or count <= 0 then
+            DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                "|cff33ff99MyCrafting:|r Missing non-vendor reagent (%s) to Queue All for %s.",
+                missingNonVendor or "materials",
+                recipe.name or "recipe"
+            ))
+            return
+        end
+
+        Q.Add(recipe, count)
+
+        local panel = UI.GetSidePanel(parent)
+        panel:Show()
+        activeTab = "queue"
+        UI.Refresh()
+        if parent.MyCraftingSideTab then
+            parent.MyCraftingSideTab:SetText("<<")
+        end
+
+        local needParts = {}
+        for _, vm in ipairs(vendorMats) do
+            local need = math.max(0, (vm.req * count) - vm.have)
+            if need > 0 then
+                table.insert(needParts, string.format("%dx %s", need, vm.name))
+            end
+        end
+
+        if #needParts > 0 then
+            DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                "|cff33ff99MyCrafting:|r Queued %dx %s (vendor mats to buy: %s).",
+                count, recipe.name, table.concat(needParts, ", ")
+            ))
+        else
+            DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff33ff99MyCrafting:|r Queued %dx %s.", count, recipe.name))
+        end
+        C.PlaySound(SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or 856)
+    end)
+    btnQueueAll:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Queue All (Include Buyable Vendor Mats)", 1, 1, 1)
+        local recipe = C.GetSelectedRecipe()
+        if recipe then
+            local count, missingNonVendor, vendorMats = GetQueueAllCount(recipe)
+            if count and count > 0 then
+                GameTooltip:AddLine(string.format("Queues |cffffffff%dx %s|r using your non-vendor mats.", count, recipe.name), 0.2, 1, 0.5, true)
+                for _, vm in ipairs(vendorMats) do
+                    local need = math.max(0, (vm.req * count) - vm.have)
+                    if need > 0 then
+                        GameTooltip:AddLine(string.format("Vendor to buy: |cffffd100%dx %s|r", need, vm.name), 1, 0.85, 0.2)
+                    end
+                end
+            else
+                GameTooltip:AddLine(string.format("Missing non-vendor mat: |cffff5050%s|r", missingNonVendor or "materials"), 1, 0.4, 0.4, true)
+            end
+        else
+            GameTooltip:AddLine("Select a recipe to queue as many as your non-vendor reagents allow.", 0.8, 0.8, 0.8, true)
+        end
+        GameTooltip:Show()
+    end)
+    btnQueueAll:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    parent.MyCraftingQueueAllBtn = btnQueueAll
 
     local closeBtn = parent.CloseButton or _G.TradeSkillFrameCloseButton or _G.CraftFrameCloseButton
     local titleLevel = (parent.TitleContainer and parent.TitleContainer:GetFrameLevel() or parent:GetFrameLevel()) + 5
@@ -1352,6 +1465,8 @@ local timerState = {
     repeatLeft = 1,
     batchTotal = 1,
     batchDone = 0,
+    lastFinishMS = nil,
+    avgGapMS = nil,
     hideTimer = nil,
 }
 
@@ -1382,6 +1497,14 @@ local function GetOrCreateTimerBar(parent)
     fill:SetColorTexture(0.20, 0.68, 0.95, 0.75)
     bar.fill = fill
 
+    local lagBar = bar:CreateTexture(nil, "ARTWORK")
+    lagBar:SetPoint("TOPRIGHT", bar, "TOPRIGHT", -3, -3)
+    lagBar:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", -3, 3)
+    lagBar:SetWidth(1)
+    lagBar:SetColorTexture(0.95, 0.25, 0.20, 0.45)
+    lagBar:Hide()
+    bar.lagBar = lagBar
+
     local text = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     text:SetPoint("CENTER", bar, "CENTER", 0, 0)
     text:SetShadowOffset(1, -1)
@@ -1394,13 +1517,24 @@ local function GetOrCreateTimerBar(parent)
         local durMS = math.max(1, timerState.endMS - timerState.startMS)
         local elapsedMS = math.max(0, nowMS - timerState.startMS)
         local pct = math.min(1, elapsedMS / durMS)
+        local lagSec = C.GetServerLagSeconds and C.GetServerLagSeconds() or 0
+        local lagMS = lagSec * 1000
         local craftLeft = math.max(0, (timerState.endMS - nowMS) / 1000)
 
         local innerWidth = math.max(1, self:GetWidth() - 6)
         self.fill:SetWidth(math.max(1, innerWidth * pct))
 
+        if lagMS > 0 then
+            local lagW = math.min(innerWidth * 0.4, math.max(2, innerWidth * (lagMS / durMS)))
+            self.lagBar:SetWidth(lagW)
+            self.lagBar:Show()
+        else
+            self.lagBar:Hide()
+        end
+
         local repeatLeft = math.max(1, timerState.repeatLeft or 1)
-        local totalLeft = craftLeft + math.max(0, repeatLeft - 1) * (durMS / 1000)
+        local effectiveGapSec = (timerState.avgGapMS or lagMS) / 1000
+        local totalLeft = craftLeft + lagSec + math.max(0, repeatLeft - 1) * ((durMS / 1000) + effectiveGapSec)
         local totalCount = math.max(repeatLeft, timerState.batchTotal or 1)
         local currentNum = math.min(totalCount, (timerState.batchDone or 0) + 1)
 
@@ -1450,9 +1584,18 @@ function UI.OnCraftCastStart(spellID)
         end
     end
 
+    local lagMS = (C.GetServerLagSeconds and C.GetServerLagSeconds() or 0) * 1000
     if not timerState.active or timerState.spellID ~= spellID or repeatLeft > timerState.batchTotal then
         timerState.batchTotal = repeatLeft
         timerState.batchDone = 0
+        timerState.lastFinishMS = nil
+        timerState.avgGapMS = lagMS
+    elseif timerState.lastFinishMS then
+        local nowMS = (_G.GetTime and _G.GetTime() or 0) * 1000
+        local measuredGap = nowMS - timerState.lastFinishMS
+        if measuredGap >= 0 and measuredGap < 2500 then
+            timerState.avgGapMS = math.floor(((timerState.avgGapMS or lagMS) + measuredGap) / 2)
+        end
     end
 
     timerState.active = true
@@ -1477,6 +1620,7 @@ end
 function UI.OnCraftCastSucceeded(spellID)
     if not timerState.active then return end
     timerState.batchDone = (timerState.batchDone or 0) + 1
+    timerState.lastFinishMS = (_G.GetTime and _G.GetTime() or 0) * 1000
     if spellID and _G.MyCraftingDB and _G.MyCraftingDB.castTimes and _G.MyCraftingDB.castTimes[spellID] then
         local profParent = _G.ProfessionsFrame or _G.TradeSkillFrame or _G.CraftFrame
         if profParent and profParent:IsShown() then

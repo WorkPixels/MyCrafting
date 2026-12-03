@@ -55,6 +55,11 @@ local OPTION_DEFS = {
         label = "Auto-confirm replacing enchants",
         tip = "Automatically accept the Replace Enchant popup on your own items (great for leveling Enchanting).",
     },
+    {
+        key = "autoTrackGathering",
+        label = "Auto-track Minerals & Herbs after dying",
+        tip = "Automatically re-enable Find Minerals and Find Herbs tracking on the minimap after resurrecting.",
+    },
 }
 
 local function ApplyBackdrop(frame)
@@ -86,7 +91,7 @@ function Opt.CreateFrame()
     if configFrame then return configFrame end
 
     configFrame = CreateFrame("Frame", "MyCraftingOptionsFrame", UIParent, "BackdropTemplate")
-    configFrame:SetSize(350, 400)
+    configFrame:SetSize(350, 432)
     configFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     configFrame:SetFrameStrata("DIALOG")
     configFrame:SetMovable(true)
